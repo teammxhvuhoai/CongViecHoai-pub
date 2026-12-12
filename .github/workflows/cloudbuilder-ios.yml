@@ -1,0 +1,55 @@
+name: CloudBuilder iOS Turbo
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: cb-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Unpack source.zip (Turbo 1-File Sync)
+        run: |
+          if [ -f source.zip ]; then
+            unzip -o -q source.zip
+            rm -f source.zip
+          fi
+      - name: Generate Xcode project if project.yml exists
+        run: |
+          if [ -f project.yml ]; then
+            if ! command -v xcodegen >/dev/null 2>&1; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            fi
+            xcodegen generate
+          fi
+      - name: Build unsigned IPA (Turbo)
+        run: |
+          set -e
+          WS=$(find . -maxdepth 2 -name '*.xcworkspace' ! -path '*/*.xcodeproj/*' | head -n 1)
+          PROJ=$(find . -maxdepth 2 -name '*.xcodeproj' | head -n 1)
+          if [ -n "$WS" ]; then
+            TARGET_FLAG="-workspace"
+            TARGET_PATH="$WS"
+            SCHEME=$(xcodebuild -list -json -workspace "$WS" | python3 -c "import sys,json; d=json.load(sys.stdin); s=d.get('workspace',{}).get('schemes',[]); print(s[0] if s else '')")
+          else
+            TARGET_FLAG="-project"
+            TARGET_PATH="$PROJ"
+            SCHEME=$(xcodebuild -list -json -project "$PROJ" | python3 -c "import sys,json; d=json.load(sys.stdin); s=d.get('project',{}).get('schemes',[]) or d.get('project',{}).get('targets',[]); print(s[0] if s else '')")
+          fi
+          xcodebuild "$TARGET_FLAG" "$TARGET_PATH" -scheme "$SCHEME" -configuration Release -sdk iphoneos -jobs $(sysctl -n hw.ncpu) COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build CONFIGURATION_BUILD_DIR="$PWD/build_out"
+          APP=$(ls -d build_out/*.app | head -n 1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -1 -r "${SCHEME}.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: '*.ipa'
+          retention-days: 1
+          compression-level: 6
